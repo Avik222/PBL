@@ -1,5 +1,11 @@
+env/
 env2/
+venv/
+.venv/
 __pycache__/
-*.pyc
+*.py[cod]
 *.env
 .vscode/
+.pytest_cache/
+.DS_Store
+Thumbs.db

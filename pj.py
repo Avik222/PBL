@@ -1,33 +1,51 @@
-import os
 import json
-import requests
+import os
+import time
+from abc import ABC, abstractmethod
+from collections import deque
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
 import pandas as pd
+import requests
 from bs4 import BeautifulSoup
 from tabulate import tabulate
-import time  
 
+BASE_DIR = Path(__file__).resolve().parent
+MUSIC_DATA_FILE = BASE_DIR / "dataset.csv"
 
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 
-
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY") 
-GEMINI_API_URL = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key={GEMINI_API_KEY}"
-MUSIC_DATA_FILE = "dataset.csv"  
-
-GENRE_LIST = [
+GENRE_LIST: List[str] = [
     "Action", "Comedy", "Drama", "Horror", "Crime", "Romance", "Thriller",
     "Adventure", "Sci-Fi", "Fantasy", "Musical", "Documentary", "Mystery",
-    "Animation", "Family", "War", "Western", "Sport", "Biography"
+    "Animation", "Family", "War", "Western", "Sport", "Biography",
 ]
 
-EMOTION_TO_IMDB_GENRE_MAP = {g: g.lower() for g in GENRE_LIST}
+GENRE_LOOKUP: Dict[str, str] = {g.lower(): g for g in GENRE_LIST}
+EMOTION_TO_IMDB_GENRE_MAP: Dict[str, str] = {g: g.lower() for g in GENRE_LIST}
 
-EMOTION_TO_MUSIC_GENRE_MAP = {
-    "Action": "rock", "Comedy": "pop", "Drama": "blues", "Horror": "metal",
-    "Crime": "hip-hop", "Romance": "jazz", "Thriller": "electronic",
-    "Adventure": "folk", "Sci-Fi": "ambient", "Fantasy": "classical",
-    "Musical": "soundtrack", "Documentary": "soundtrack", "Mystery": "experimental",
-    "Animation": "kids", "Family": "pop", "War": "classical",
-    "Western": "country", "Sport": "rap", "Biography": "soundtrack"
+EMOTION_TO_MUSIC_GENRE_MAP: Dict[str, str] = {
+    "Action": "rock",
+    "Comedy": "pop",
+    "Drama": "blues",
+    "Horror": "metal",
+    "Crime": "hip-hop",
+    "Romance": "jazz",
+    "Thriller": "electronic",
+    "Adventure": "folk",
+    "Sci-Fi": "ambient",
+    "Fantasy": "classical",
+    "Musical": "soundtrack",
+    "Documentary": "soundtrack",
+    "Mystery": "experimental",
+    "Animation": "kids",
+    "Family": "pop",
+    "War": "classical",
+    "Western": "country",
+    "Sport": "rap",
+    "Biography": "soundtrack",
 }
 
 SYSTEM_PROMPT = (
@@ -38,228 +56,228 @@ SYSTEM_PROMPT = (
 )
 
 
+def parse_manual_genres(raw_input: str) -> List[str]:
+    """Parse comma-separated genre input case-insensitively (e.g. 'sci-fi' -> 'Sci-Fi')."""
+    parsed: List[str] = []
+    for token in raw_input.split(","):
+        canonical = GENRE_LOOKUP.get(token.strip().lower())
+        if canonical and canonical not in parsed:
+            parsed.append(canonical)
+    return parsed
 
 
-
-class MediaRecommender:
+class MediaRecommender(ABC):
     """
-    [OOP] This is a base "abstract" class.
-    It defines a common interface (get_recommendations) that
-    all child classes (like MovieRecommender) MUST implement.
-    This demonstrates Abstraction and is the base for Inheritance.
+    [OOP] Abstract base class defining a common interface (get_recommendations)
+    that all child classes (MovieRecommender, MusicRecommender) must implement.
+    Demonstrates Abstraction and serves as the base for Inheritance.
     """
-    def __init__(self, name):
-        self.name = name 
 
-    def get_recommendations(self, genres):
-        """This method must be overridden by child classes."""
-        raise NotImplementedError("Subclass must implement abstract method")
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    @abstractmethod
+    def get_recommendations(self, genres: List[str]):
+        """Return recommendations for the given list of genres."""
+
 
 class MovieRecommender(MediaRecommender):
     """
-    [OOP] This class INHERITS from MediaRecommender.
-    It provides a specific implementation for getting movie data.
+    [OOP] Inherits from MediaRecommender and provides IMDb-based movie recommendations.
     """
-    def __init__(self):
+
+    def __init__(self) -> None:
         super().__init__("Movie Recommendation Task")
 
-    def get_recommendations(self, genres):
-        """
-        This is the overridden method.
-        It contains the original get_movies_for_genres logic.
-        """
-        all_movies = []
-        headers = {"User-Agent": "Mozilla/5.0"}
+    def get_recommendations(self, genres: List[str]) -> List[str]:
+        """Fetch popular feature film titles from IMDb matching the given genres."""
+        all_movies: List[str] = []
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            "Accept-Language": "en-US,en;q=0.9",
+        }
         for genre in genres:
-            g = EMOTION_TO_IMDB_GENRE_MAP.get(genre)
-            if not g:
+            imdb_genre = EMOTION_TO_IMDB_GENRE_MAP.get(genre)
+            if not imdb_genre:
                 continue
-            
-            url = f"https://www.imdb.com/search/title/?title_type=feature&genres={g}"
-            
+
+            url = f"https://www.imdb.com/search/title/?title_type=feature&genres={imdb_genre}"
             try:
                 res = requests.get(url, headers=headers, timeout=10)
                 res.raise_for_status()
                 soup = BeautifulSoup(res.text, "lxml")
-                
-                links = soup.select(".ipc-title-link-wrapper") 
-                titles = []
-                for link in links:
-                    tag = link.find("h3", class_="ipc-title__text") 
+
+                titles: List[str] = []
+                for link in soup.select(".ipc-title-link-wrapper"):
+                    tag = link.find("h3", class_="ipc-title__text")
                     if tag:
                         title_text = tag.get_text(strip=True).split(".", 1)[-1].strip()
                         titles.append(title_text)
-                
-                for t in titles[:5]:
-                    if t and t not in all_movies:
-                        all_movies.append(t)
-            except Exception as e:
-                print(f"[ERROR] IMDb {genre}: {e}")
-                
-        return all_movies[:10] 
+
+                for title in titles[:5]:
+                    if title and title not in all_movies:
+                        all_movies.append(title)
+            except requests.RequestException as exc:
+                print(f"[ERROR] IMDb request failed for '{genre}': {exc}")
+            except Exception as exc:
+                print(f"[ERROR] IMDb parse error for '{genre}': {exc}")
+
+        return all_movies[:10]
+
 
 class MusicRecommender(MediaRecommender):
     """
-    [OOP] This class also INHERITS from MediaRecommender.
-    It provides a specific implementation for getting music data.
+    [OOP] Inherits from MediaRecommender and queries the local music dataset.
     """
-    def __init__(self, dataframe):
-        super().__init__("Music Recommendation Task")
-        self.dataframe = dataframe 
 
-    def get_recommendations(self, emotion_genres):
-        """
-        This is the overridden method.
-        It contains the original get_music_from_dataset logic.
-        """
+    def __init__(self, dataframe: pd.DataFrame) -> None:
+        super().__init__("Music Recommendation Task")
+        self.dataframe = dataframe
+
+    def get_recommendations(self, genres: List[str]) -> List[Tuple[str, str, str]]:
+        """Sample up to 10 tracks from the dataset matching the mapped music genres."""
         try:
-            music_genres = []
-            for g in emotion_genres:
-                csv_g = EMOTION_TO_MUSIC_GENRE_MAP.get(g)
-                if csv_g and csv_g not in music_genres:
-                    music_genres.append(csv_g)
+            music_genres: List[str] = []
+            for genre in genres:
+                csv_genre = EMOTION_TO_MUSIC_GENRE_MAP.get(genre)
+                if csv_genre and csv_genre not in music_genres:
+                    music_genres.append(csv_genre)
 
             if not music_genres:
                 return [("No valid music genres found", "N/A", "N/A")]
 
-            print(f"[Debug] Searching CSV for genres: {music_genres}")
-            filtered_df = self.dataframe[self.dataframe['track_genre'].isin(music_genres)]
-
+            filtered_df = self.dataframe[self.dataframe["track_genre"].isin(music_genres)]
             if filtered_df.empty:
                 return [("No songs found in dataset for these genres", "N/A", "N/A")]
 
             sample_size = min(len(filtered_df), 10)
             random_songs = filtered_df.sample(n=sample_size)
-
-            recs = []
-            for _, row in random_songs.iterrows():
-                recs.append((row['track_name'], row['artists'], row['album_name']))
-            
-            return recs
-
-        except Exception as e:
-            print(f"[ERROR] Error reading music dataset: {e}")
-            return [("Error", str(e), "N/A")]
-
-
-
-
+            return [
+                (str(row["track_name"]), str(row["artists"]), str(row["album_name"]))
+                for _, row in random_songs.iterrows()
+            ]
+        except Exception as exc:
+            print(f"[ERROR] Error reading music dataset: {exc}")
+            return [("Error", str(exc), "N/A")]
 
 
 class SimpleFCFSScheduler:
     """
-    [OS] This class simulates a simple First-Come, First-Served (FCFS) CPU Scheduler.
-    It maintains a 'task_queue' (a list acting as a queue).
-    Tasks are added to the queue and processed in the order they were received.
+    [OS] Simulates a First-Come, First-Served (FCFS) CPU Scheduler using a FIFO deque.
+    Tasks are added to the queue and executed in the exact order they were received.
     """
-    def __init__(self):
-        
-        self.task_queue = []
 
-    def add_task(self, task_object, genres):
-        """Adds a 'job' to the task queue."""
-        job = {
-            'task': task_object,
-            'genres': genres,
-            'type': 'movie' if isinstance(task_object, MovieRecommender) else 'music'
-        }
-        self.task_queue.append(job)
+    def __init__(self, delay_seconds: float = 0.5) -> None:
+        self.task_queue: deque = deque()
+        self.delay_seconds = delay_seconds
+
+    def add_task(self, task_object: MediaRecommender, genres: List[str]) -> None:
+        """Add a recommendation job to the FIFO task queue."""
+        job_type = "movie" if isinstance(task_object, MovieRecommender) else "music"
+        self.task_queue.append({
+            "task": task_object,
+            "genres": genres,
+            "type": job_type,
+        })
         print(f"[OS] > Job '{task_object.name}' added to scheduler queue.")
 
-    def run_and_get_results(self):
-        """
-        Processes the queue using FCFS.
-        It 'pop(0)' to get the first item added.
-        """
-        all_results = {'movie': None, 'music': None}
+    def run_and_get_results(self) -> Dict[str, Optional[list]]:
+        """Process all queued jobs in FCFS order."""
+        all_results: Dict[str, Optional[list]] = {"movie": None, "music": None}
         print("\n" + "─" * 30)
         print("🤖 [OS SIMULATION: FCFS SCHEDULER]")
         print(f"   Processing {len(self.task_queue)} job(s) in FCFS order...")
-        
+
         while self.task_queue:
-            
-            current_job = self.task_queue.pop(0) 
-            task = current_job['task']
-            
+            current_job = self.task_queue.popleft()
+            task: MediaRecommender = current_job["task"]
+
             print(f"\n[OS] > Executing job: '{task.name}'...")
-            time.sleep(0.5) 
-            
-            
-            results = task.get_recommendations(current_job['genres'])
-            
+            if self.delay_seconds > 0:
+                time.sleep(self.delay_seconds)
+
+            results = task.get_recommendations(current_job["genres"])
             print(f"[OS] > Job '{task.name}' FINISHED.")
-            all_results[current_job['type']] = results
-        
+            all_results[current_job["type"]] = results
+
         print("🤖 [OS SIMULATION COMPLETE]")
         print("─" * 30 + "\n")
         return all_results
 
 
-
-
-
 class VibeRecommenderApp:
     """
-    [OOP] This class encapsulates all the application logic.
-    It holds the instances of the recommenders and the scheduler.
+    [OOP] Encapsulates the application state, dataset, recommenders, and genre graph.
     """
-    def __init__(self):
+
+    def __init__(self, data_file: Path = MUSIC_DATA_FILE) -> None:
+        self.data_file = data_file
+        self.api_key = os.environ.get("GEMINI_API_KEY")
         self.music_dataframe = self._load_dataset()
         self.movie_recommender = MovieRecommender()
-        self.music_recommender = MusicRecommender(self.music_dataframe) if self.music_dataframe is not None else None
-        
-        
-        self._build_genre_graph()
+        self.music_recommender = (
+            MusicRecommender(self.music_dataframe)
+            if self.music_dataframe is not None
+            else None
+        )
+        self.genre_graph = self._build_genre_graph()
 
-    def _load_dataset(self):
-        """Loads the music dataset into memory."""
+    def _load_dataset(self) -> Optional[pd.DataFrame]:
+        """Load the music dataset into memory, keeping only required columns."""
         print("📀 Loading music dataset (this may take a moment)...")
         try:
-            dataframe = pd.read_csv(MUSIC_DATA_FILE)
-            dataframe = dataframe.drop(columns=[
-                'track_id', 'popularity', 'duration_ms', 'explicit', 'danceability',
-                'energy', 'key', 'loudness', 'mode', 'speechiness', 'acousticness',
-                'instrumentalness', 'liveness', 'valence', 'tempo', 'time_signature'
-            ], errors='ignore')
-            return dataframe
+            usecols = ["track_name", "artists", "album_name", "track_genre"]
+            return pd.read_csv(self.data_file, usecols=usecols)
         except FileNotFoundError:
-            print(f"🚨 FATAL ERROR: '{MUSIC_DATA_FILE}' not found!")
-            print("Please make sure it is in the same folder as this script.")
+            print(f"🚨 FATAL ERROR: '{self.data_file}' not found!")
+            print("Please make sure dataset.csv is in the same folder as pj.py.")
             return None
-        except Exception as e:
-            print(f"🚨 FATAL ERROR: Could not load '{MUSIC_DATA_FILE}': {e}")
+        except Exception as exc:
+            print(f"🚨 FATAL ERROR: Could not load '{self.data_file}': {exc}")
             return None
 
-    def _get_vibe_from_gemini(self, user_text):
-        """Calls the Gemini API to get genres from user text."""
+    def _get_vibe_from_gemini(self, user_text: str) -> List[str]:
+        """Call the Gemini API to map a natural-language vibe to canonical genres."""
+        if not self.api_key:
+            print("⚠️ GEMINI_API_KEY is not set. Use 'manual' mode or set GEMINI_API_KEY.")
+            return []
+
+        url = f"{GEMINI_API_BASE}/{GEMINI_MODEL}:generateContent?key={self.api_key}"
         payload = {
             "contents": [{"parts": [{"text": user_text}]}],
             "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
             "generationConfig": {
                 "responseMimeType": "application/json",
-                "responseSchema": {"type": "ARRAY", "items": {"type": "STRING"}}
+                "responseSchema": {"type": "ARRAY", "items": {"type": "STRING"}},
             },
         }
         try:
-            r = requests.post(GEMINI_API_URL, headers={"Content-Type": "application/json"}, data=json.dumps(payload), timeout=15)
-            r.raise_for_status()
-            data = r.json()
-            text = data.get("candidates", [{}])[0].get("content", {}).get("parts", [{}])[0].get("text", "")
-            return json.loads(text) if text else []
-        except Exception as e:
-            print(f"[ERROR] Gemini API failed: {e}")
+            res = requests.post(
+                url,
+                headers={"Content-Type": "application/json"},
+                json=payload,
+                timeout=15,
+            )
+            res.raise_for_status()
+            data = res.json()
+            text = (
+                data.get("candidates", [{}])[0]
+                .get("content", {})
+                .get("parts", [{}])[0]
+                .get("text", "")
+            )
+            raw_genres = json.loads(text) if text else []
+            return [GENRE_LOOKUP[g.strip().lower()] for g in raw_genres if g.strip().lower() in GENRE_LOOKUP]
+        except Exception as exc:
+            print(f"[ERROR] Gemini API failed: {exc}")
             return []
 
-    
-    
-    
-    def _build_genre_graph(self):
+    @staticmethod
+    def _build_genre_graph() -> Dict[str, List[str]]:
         """
-        [DS] This function builds a Graph (using a dictionary of lists).
-        This graph shows relationships between genres.
-        It's used to recommend related genres.
+        [DS] Build an adjacency-list Graph representing relationships between genres.
         """
-        self.genre_graph = {
+        graph: Dict[str, List[str]] = {
             "Action": ["Thriller", "Adventure", "Sci-Fi", "War"],
             "Comedy": ["Romance", "Family", "Animation"],
             "Drama": ["Romance", "Crime", "War", "Biography"],
@@ -274,110 +292,102 @@ class VibeRecommenderApp:
             "War": ["Drama", "Action", "Biography"],
             "Biography": ["Drama", "War", "Sport"],
         }
-        
-        for g in GENRE_LIST:
-            if g not in self.genre_graph:
-                self.genre_graph[g] = []
+        for genre in GENRE_LIST:
+            graph.setdefault(genre, [])
+        return graph
 
-    def _get_related_genres(self, genres):
+    def _get_related_genres(self, genres: List[str], limit: int = 3) -> List[str]:
         """
-        [DS] This function performs a 1-level traversal of the genre graph
-        to find adjacent nodes (related genres).
+        [DS] Perform a 1-hop traversal of the genre graph to suggest related genres.
         """
-        related = set()
-        for g in genres:
-            
-            neighbors = self.genre_graph.get(g, [])
-            related.update(neighbors)
-        
-        
-        return [r for r in related if r not in genres][:3]
+        related: List[str] = []
+        seen = set(genres)
+        for genre in genres:
+            for neighbor in self.genre_graph.get(genre, []):
+                if neighbor not in seen:
+                    seen.add(neighbor)
+                    related.append(neighbor)
+                    if len(related) >= limit:
+                        return related
+        return related
 
-    def run(self):
-        """The main application loop."""
-        print("="*75)
+    def run(self) -> None:
+        """Run the interactive CLI loop."""
+        print("=" * 75)
         print(" Melons Multi-Genre Movie & Music Suggester (PBL Integrated Version) ")
-        print("="*75)
-        
+        print("=" * 75)
+
         if self.music_dataframe is None:
-            return 
+            return
 
         print("✅ Dataset loaded! Ready to find your vibe.")
-        print("Hey GANG Type your vibe, or type 'manual' to pick genres manually.\n")
+        if not self.api_key:
+            print("ℹ️  GEMINI_API_KEY not detected — 'manual' mode is ready to use.")
+        print("Type your vibe, or type 'manual' to pick genres manually.\n")
 
         while True:
             user_input = input("Describe your vibe (or 'manual' / 'q' to quit): ").strip()
-            if user_input.lower() == 'q':
+            if user_input.lower() == "q":
                 print("👋 Goodbye! Keep your vibe rolling 🎬")
                 break
 
-            
+            if not user_input:
+                continue
+
             if user_input.lower() == "manual":
                 print("Available genres:", ", ".join(GENRE_LIST))
                 entered = input("Enter one or more genres separated by commas: ").strip()
-                genres = [g.strip().capitalize() for g in entered.split(",") if g.strip().capitalize() in GENRE_LIST]
+                genres = parse_manual_genres(entered)
                 if not genres:
                     print("❌ No valid genres selected. Try again.")
                     continue
+                print(f"✅ Selected genres: {', '.join(genres)}")
             else:
                 print("🔍 Analyzing your vibe with Gemini...")
                 genres = self._get_vibe_from_gemini(user_input)
                 if not genres:
-                    print("⚠️ AI could not determine your vibe. Try again.")
+                    print("⚠️ AI could not determine your vibe. Try again or use 'manual'.")
                     continue
-            
-            print(f"✅ Gemini suggests: {', '.join(genres)}")
+                print(f"✅ Gemini suggests: {', '.join(genres)}")
 
-            
             related_genres = self._get_related_genres(genres)
             if related_genres:
                 print(f"💡 [DS-GRAPH] Based on your vibe, you might also like: {', '.join(related_genres)}")
-            
 
-
-            
             while True:
                 choice = input("What would you like? (M=Movies, U=Music, B=Both): ").strip().lower()
-                if choice in ['m', 'u', 'b']:
+                if choice in {"m", "u", "b"}:
                     break
                 print("❌ Invalid input. Try again.")
 
-            
             scheduler = SimpleFCFSScheduler()
-            
-            
-            if choice in ['m', 'b']:
+            if choice in {"m", "b"}:
                 scheduler.add_task(self.movie_recommender, genres)
-            if choice in ['u', 'b'] and self.music_recommender:
+            if choice in {"u", "b"} and self.music_recommender:
                 scheduler.add_task(self.music_recommender, genres)
-            
-            
-            results = scheduler.run_and_get_results()
-            
 
-            
-            if results.get('movie'):
-                print("\n🎬 Your movie mix for:", ", ".join(genres))
-                print("═"*70)
-                movies = results['movie']
+            results = scheduler.run_and_get_results()
+
+            if results.get("movie") is not None:
+                print(f"\n🎬 Your movie mix for: {', '.join(genres)}")
+                print("═" * 70)
+                movies = results["movie"]
                 if movies:
                     for i, movie in enumerate(movies, 1):
                         print(f"{i}. {movie}")
                 else:
                     print("🚫 No movie results found.")
-                print("─"*70)
+                print("─" * 70)
 
-            
-            if results.get('music'):
+            if results.get("music") is not None:
                 print(f"\n🎧 Your music mix for: {', '.join(genres)}")
-                print("═"*70)
-                music = results['music']
-                print(tabulate(music, headers=["Track", "Artist", "Album"], tablefmt="fancy_grid"))
-                print("─"*70)
-            
-            print("\n" + "="*75 + "\n") 
+                print("═" * 70)
+                print(tabulate(results["music"], headers=["Track", "Artist", "Album"], tablefmt="fancy_grid"))
+                print("─" * 70)
+
+            print("\n" + "=" * 75 + "\n")
 
 
 if __name__ == "__main__":
     app = VibeRecommenderApp()
-    app.run()   
+    app.run()
